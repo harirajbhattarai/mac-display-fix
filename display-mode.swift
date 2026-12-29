@@ -12,6 +12,34 @@ func describe(_ mode: CGDisplayMode) -> String {
     return "\(mode.width) × \(mode.height) desktop, \(mode.pixelWidth) × \(mode.pixelHeight) rendered pixels, \(refresh)"
 }
 
+func isFullDesktop(_ mode: CGDisplayMode) -> Bool {
+    mode.width == 5120 && mode.height == 1440 &&
+        mode.pixelWidth == 5120 && mode.pixelHeight == 1440
+}
+
+func reportScaling(_ mode: CGDisplayMode) {
+    if isFullDesktop(mode) {
+        print("  Full 5120 × 1440 desktop is already active (100% scaling).")
+    } else if mode.width == 2560 && mode.height == 720 &&
+                mode.pixelWidth == 5120 && mode.pixelHeight == 1440 {
+        print("  2× scaling makes text and windows larger. The desktop is only 2560 × 720.")
+    }
+}
+
+func reportMissing(_ modes: [CGDisplayMode]) {
+    print("  macOS does not offer a 5120 × 1440 desktop at 100% scaling on this connection.")
+    if modes.contains(where: { $0.pixelWidth == 5120 && $0.pixelHeight == 1440 }) {
+        print("  A scaled 5120 × 1440 image is available, but it gives less desktop space.")
+    }
+    print("  Try a direct cable without a hub and run --check again.")
+    if let alternative = modes.first(where: {
+        $0.width > 2560 && $0.width < 5120 && $0.width * 9 == $0.height * 32
+    }) {
+        print("  For more space than 2560 × 720, the regular menu also offers:")
+        print("  \(describe(alternative))")
+    }
+}
+
 func signature(_ mode: CGDisplayMode) -> [Int] {
     [mode.pixelWidth, mode.pixelHeight, mode.width, mode.height, Int((mode.refreshRate * 100).rounded())]
 }
@@ -51,24 +79,45 @@ let displays = NSScreen.screens.compactMap { screen -> (name: String, id: CGDire
 guard !displays.isEmpty else { stop("No external display found. Connect the monitor and try again.") }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments == ["--list"] {
+if arguments == ["--list"] || arguments == ["--check"] {
     for display in displays {
         print("\(display.name) (ID \(display.id))")
-        if let current = CGDisplayCopyDisplayMode(display.id) { print("  Current: \(describe(current))") }
-        for mode in modes(for: display.id) { print("  \(describe(mode))") }
+        if let current = CGDisplayCopyDisplayMode(display.id) {
+            print("  Current: \(describe(current))")
+            if arguments == ["--check"] { reportScaling(current) }
+        }
+        let all = modes(for: display.id)
+        if arguments == ["--check"] {
+            let full = all.filter(isFullDesktop)
+            if full.isEmpty { reportMissing(all) }
+            for mode in full { print("  Available: \(describe(mode))") }
+        } else {
+            for mode in all { print("  \(describe(mode))") }
+        }
     }
     exit(0)
 }
-guard arguments.isEmpty else { stop("Run with no arguments to choose a mode, or use --list to inspect modes.") }
+let ultrawide = arguments == ["--ultrawide"]
+guard arguments.isEmpty || ultrawide else {
+    stop("Usage: swift display-mode.swift [--check | --ultrawide | --list]")
+}
 guard isatty(STDIN_FILENO) != 0 else { stop("Run this script in an interactive Terminal, or use --list.") }
 
 for (index, display) in displays.enumerated() { print("\(index + 1). \(display.name) (ID \(display.id))") }
 let display = displays[choose("Choose the external display", count: displays.count)]
 guard let previous = CGDisplayCopyDisplayMode(display.id) else { stop("Couldn't read the current mode.") }
-let available = modes(for: display.id)
-guard !available.isEmpty else { stop("macOS returned no usable modes for this display.") }
-
+let all = modes(for: display.id)
 print("\nCurrent: \(describe(previous))")
+reportScaling(previous)
+let available = ultrawide ? all.filter(isFullDesktop) : all
+if ultrawide {
+    guard !available.isEmpty else {
+        reportMissing(all)
+        stop("No settings changed.")
+    }
+    print("Only 5120 × 1440 desktops at 100% scaling are shown. Choose a refresh rate.")
+}
+guard !available.isEmpty else { stop("macOS returned no usable modes for this display.") }
 for (index, mode) in available.enumerated() {
     print("\(index + 1). \(describe(mode))")
 }
@@ -87,7 +136,7 @@ var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
 let confirmed = poll(&input, 1, 15_000) > 0 && readLine()?.lowercased() == "y"
 if !confirmed {
     let restored = apply(previous, to: display.id, scope: .forSession)
-    guard restored == .success else { stop("Could not restore the previous mode (\(restored.rawValue)).") }
+    guard restored == .success else { stop("Could not restore the previous mode (\(restored.rawValue)). Use System Settings → Displays to select the previous resolution on \(display.name).") }
     print("\nRestored the previous mode.")
     exit(0)
 }
