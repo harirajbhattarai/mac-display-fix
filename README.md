@@ -1,10 +1,36 @@
 # Mac display fix
 
-Use this Swift script to try a resolution and refresh rate on an external Mac display. It lists the modes macOS offers for the current connection. It leaves the built-in screen alone.
+Use Terminal to select an external Mac display mode. If everything looks huge on a 5120 × 1440 ultrawide, check the **desktop** size. A 2560 × 720 desktop rendered at 5120 × 1440 uses 2× scaling.
 
-## Text and windows look too big on a 5120 × 1440 ultrawide
+## Direct BetterDisplay fix for TYPE-C
 
-The first number pair in the mode list tells you how much desktop space you get. A **2560 × 720 desktop** rendered at 5120 × 1440 uses 2× scaling. For the full desktop, both pairs should read **5120 × 1440**.
+Use this on a 5120 × 1440 ultrawide named **TYPE-C**. Open [BetterDisplay](https://betterdisplay.pro/) from Applications. Keep the MacBook screen available in case you need to restore the display manually. Paste this into Terminal.
+
+```sh
+folder=$(mktemp -d) && curl -fsSL https://raw.githubusercontent.com/harirajbhattarai/mac-display-fix/main/display-mode.swift -o "$folder/display-mode.swift" && swift "$folder/display-mode.swift" --betterdisplay
+```
+
+**If the picture looks right, type `y` and press Return within 15 seconds.** Otherwise leave Terminal open. The script attempts to restore the previous mode. If that fails, use **System Settings → Displays → TYPE-C** on the MacBook to reselect the previous resolution.
+
+The script requires exactly one extended external screen named TYPE-C. It uses that screen’s macOS display ID to request **5120 × 1440 with HiDPI off at 144 Hz**. If the full desktop is unavailable at that rate, it tries again without specifying a rate. Read the **Verified TYPE-C** line for the actual desktop size, rendered pixels and refresh rate. The script cannot create a missing mode or change the monitor’s native panel definition.
+
+For a read-only check in the same Terminal window, run `swift "$folder/display-mode.swift" --check`. If Swift is missing, install Apple's Command Line Tools with `xcode-select --install` and retry.
+
+### BetterDisplay commands without Swift
+
+These [BetterDisplay CLI](https://betterdisplay.pro/guide/integration/cli-reference/) commands change the display immediately and skip the script’s confirmation and rollback. Use only if one display is named TYPE-C. Run the first command on its own.
+
+```sh
+/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay set -name=TYPE-C -resolution=5120x1440 -hiDPI=off -refreshRate=144
+```
+
+If 144 Hz is unavailable, let BetterDisplay select the refresh rate.
+
+```sh
+/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay set -name=TYPE-C -resolution=5120x1440 -hiDPI=off
+```
+
+## Choose a 5120 × 1440 mode without BetterDisplay
 
 Connect the monitor. In Terminal, download the latest script into a fresh temporary folder and check the display without changing settings.
 

@@ -71,6 +71,72 @@ func apply(_ mode: CGDisplayMode, to id: CGDirectDisplayID, scope: CGConfigureOp
     return CGCompleteDisplayConfiguration(configuration, scope)
 }
 
+func askToKeep(_ mode: CGDisplayMode, on name: String) -> Bool {
+    let question = "\nKeep \(describe(mode)) on \(name)? Type y and press Return within 15 seconds: "
+    FileHandle.standardOutput.write(Data(question.utf8))
+    var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+    return poll(&input, 1, 15_000) > 0 && readLine()?.lowercased() == "y"
+}
+
+func runBetterDisplay(on id: CGDirectDisplayID, previous: CGDisplayMode) {
+    print("TYPE-C before: \(describe(previous))")
+    if isFullDesktop(previous) && abs(previous.refreshRate - 144) < 0.1 {
+        print("Already at 5120 × 1440 and 144 Hz. No changes needed.")
+        return
+    }
+    let paths = ["/Applications", NSHomeDirectory() + "/Applications"]
+        .map { $0 + "/BetterDisplay.app/Contents/MacOS/BetterDisplay" }
+    guard let binary = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { stop("Open BetterDisplay from Applications and try again. No changes made.") }
+
+    func current() -> CGDisplayMode {
+        guard CGDisplayIsOnline(id) != 0, CGDisplayIsBuiltin(id) == 0,
+              let mode = CGDisplayCopyDisplayMode(id) else {
+            stop("TYPE-C disconnected or changed ID. Check System Settings → Displays before retrying.")
+        }
+        return mode
+    }
+    func restore() -> Never {
+        let original = modes(for: id).first { signature($0) == signature(previous) } ?? previous
+        let result = apply(original, to: id, scope: .permanently)
+        Thread.sleep(forTimeInterval: 0.5)
+        guard result == .success, signature(current()) == signature(previous) else {
+            stop("Restore failed. Use System Settings → Displays → TYPE-C to reselect \(describe(previous)).")
+        }
+        stop("Restored the previous TYPE-C mode.")
+    }
+
+    // BetterDisplay can expose a LoDPI mode missing from the normal CoreGraphics list.
+    for force144 in [true, false] {
+        let before = current()
+        if !force144 && isFullDesktop(before) { break }
+        print(force144 ? "Requesting 5120 × 1440 at 144 Hz…" : "Retrying without a refresh rate preference…")
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: binary)
+        command.arguments = ["set", "-displayID=\(id)", "-resolution=5120x1440", "-hiDPI=off"]
+            + (force144 ? ["-refreshRate=144"] : [])
+        do { try command.run() } catch { stop("Could not launch BetterDisplay: \(error)") }
+        command.waitUntilExit()
+        // Check the actual desktop even if the CLI reports success.
+        for _ in 0..<12 {
+            Thread.sleep(forTimeInterval: 0.25)
+            if isFullDesktop(current()) { break }
+        }
+        if isFullDesktop(current()) { break }
+    }
+
+    let actual = current()
+    print("TYPE-C after: \(describe(actual))")
+    guard isFullDesktop(actual) else {
+        if signature(actual) != signature(previous) { restore() }
+        stop("Full desktop unavailable. TYPE-C remains on its previous mode.")
+    }
+    if signature(actual) != signature(previous) && !askToKeep(actual, on: "TYPE-C") { restore() }
+    let verified = current()
+    guard isFullDesktop(verified) else { stop("The desktop changed again. Run --check to inspect it.") }
+    print("Verified TYPE-C: \(describe(verified))")
+}
+
 let displays = NSScreen.screens.compactMap { screen -> (name: String, id: CGDirectDisplayID)? in
     guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
           CGDisplayIsBuiltin(number.uint32Value) == 0 else { return nil }
@@ -98,10 +164,24 @@ if arguments == ["--list"] || arguments == ["--check"] {
     exit(0)
 }
 let ultrawide = arguments == ["--ultrawide"]
-guard arguments.isEmpty || ultrawide else {
-    stop("Usage: swift display-mode.swift [--check | --ultrawide | --list]")
+let direct = arguments == ["--betterdisplay"]
+guard arguments.isEmpty || ultrawide || direct else {
+    stop("Usage: swift display-mode.swift [--betterdisplay | --check | --ultrawide | --list]")
 }
 guard isatty(STDIN_FILENO) != 0 else { stop("Run this script in an interactive Terminal, or use --list.") }
+
+if direct {
+    let matches = displays.filter { $0.name == "TYPE-C" }
+    guard matches.count == 1, let display = matches.first else {
+        stop("Expected exactly one external screen named TYPE-C. No changes made. Run --check to see display names.")
+    }
+    guard CGDisplayIsInMirrorSet(display.id) == 0 else {
+        stop("TYPE-C is mirrored. Choose Extended display first. No changes made.")
+    }
+    guard let previous = CGDisplayCopyDisplayMode(display.id) else { stop("Cannot read TYPE-C mode.") }
+    runBetterDisplay(on: display.id, previous: previous)
+    exit(0)
+}
 
 for (index, display) in displays.enumerated() { print("\(index + 1). \(display.name) (ID \(display.id))") }
 let display = displays[choose("Choose the external display", count: displays.count)]
@@ -130,10 +210,7 @@ if signature(previous) == signature(target) {
 let trial = apply(target, to: display.id, scope: .forSession)
 guard trial == .success else { stop("macOS rejected the mode (\(trial.rawValue)).") }
 
-let question = "\nKeep \(describe(target)) on \(display.name)? Type y within 15 seconds: "
-FileHandle.standardOutput.write(Data(question.utf8))
-var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-let confirmed = poll(&input, 1, 15_000) > 0 && readLine()?.lowercased() == "y"
+let confirmed = askToKeep(target, on: display.name)
 if !confirmed {
     let restored = apply(previous, to: display.id, scope: .forSession)
     guard restored == .success else { stop("Could not restore the previous mode (\(restored.rawValue)). Use System Settings → Displays to select the previous resolution on \(display.name).") }
